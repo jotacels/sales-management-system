@@ -1,36 +1,53 @@
-# Arquivo: main.py
 import flet as ft
 import datetime
 import logging
 import os
-from PIL import Image, ImageOps # Biblioteca de Imagem
+import platform
+import subprocess
+from PIL import Image, ImageOps
 
-# Nossos módulos
 import database as db
 from catalogo_config import CATALOGO_DE_VENDA
 from database import InsufficientStockError, ItemNotFoundError
 from fpdf import FPDF
 
-# Configuração de Logs
 logger = logging.getLogger(__name__)
 
-# --- LÓGICA DE DIAGRAMAÇÃO (DNP RX1) ---
 DPI = 300 
 def cm_para_px(cm):
     return int((cm / 2.54) * DPI)
 
-# Definições de Papel DNP
 LARGURA_6x8 = cm_para_px(15.2)
 ALTURA_6x8 = cm_para_px(20.3)
 LARGURA_4x6 = cm_para_px(15.2)
 ALTURA_4x6 = cm_para_px(10.2)
 
+def enviar_para_impressora_sistema(caminho_arquivo):
+    sistema = platform.system()
+    
+    if sistema == "Windows":
+        os.startfile(caminho_arquivo, "print")
+        return "Enviado para spooler do Windows."
+        
+    elif sistema == "Linux":
+        try:
+            subprocess.run(["lp", caminho_arquivo], check=True)
+            return "Enviado para o CUPS (Linux)."
+        except subprocess.CalledProcessError:
+            raise Exception("Erro no 'lp'. Verifique se a impressora está configurada.")
+        except FileNotFoundError:
+            subprocess.run(["xdg-open", caminho_arquivo])
+            return "Comando 'lp' não achado. Imagem aberta no visualizador."
+            
+    else:
+        raise Exception(f"Sistema Operacional '{sistema}' não suportado oficialmente.")
+
+# (Antigo script.py)
 def gerar_folha_chaveiro_dnp(caminho_foto):
     """Gera 8 fotos 3x4 no papel 10x15 (4x6)."""
     img_original = Image.open(caminho_foto)
     img_original = ImageOps.exif_transpose(img_original)
     
-    # Rotação Inteligente: Se for paisagem, vira retrato
     if img_original.width > img_original.height:
         img_original = img_original.rotate(-90, expand=True)
 
@@ -58,9 +75,6 @@ def gerar_folha_ima_dnp(caminho_foto):
     img_original = Image.open(caminho_foto)
     img_original = ImageOps.exif_transpose(img_original)
 
-    # ROTAÇÃO INTELIGENTE PARA IMÃS
-    # O Imã é 5x7 (Retrato). Se a foto vier Deitada (Paisagem),
-    # giramos ela para ficar em pé antes de cortar.
     if img_original.width > img_original.height:
         img_original = img_original.rotate(-90, expand=True)
 
@@ -68,8 +82,6 @@ def gerar_folha_ima_dnp(caminho_foto):
     folha = Image.new('RGB', (LARGURA_6x8, ALTURA_6x8), 'white')
     
     img_redimensionada = ImageOps.fit(img_original, (w_alvo, h_alvo), method=Image.Resampling.LANCZOS)
-    
-    # Gira o resultado final para caber no layout da folha
     img_girada = img_redimensionada.rotate(90, expand=True)
     
     w_girado, h_girado = img_girada.width, img_girada.height
@@ -88,7 +100,7 @@ def gerar_folha_ima_dnp(caminho_foto):
     folha.save(nome_saida, quality=100, dpi=(300, 300))
     return nome_saida
 
-# --- UI HELPER ---
+
 def formatar_moeda(valor):
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -98,7 +110,7 @@ def criar_snackbar(page, texto, sucesso=True):
     page.snack_bar.open = True
     page.update()
 
-# --- PDF GENERATOR ---
+# PDF GENERATOR
 def gerar_pdf_vendas(nome_arquivo):
     try:
         pdf = FPDF()
@@ -138,20 +150,17 @@ def gerar_pdf_vendas(nome_arquivo):
         logger.exception(f"Erro PDF: {e}")
         return False
 
-# --- APP PRINCIPAL ---
+# APP PRINCIPAL
 def main(page: ft.Page):
     page.title = "Sistema Papai Noel - Gestão Completa"
     page.window_width = 1000
     page.window_height = 700
 
-    # --- MEMÓRIA DE PREÇOS (O Segredo) ---
-    # Cria uma cópia dos preços originais.
-    # Vamos atualizar ESSA lista quando você vender algo com preço diferente.
     precos_atuais = {}
     for item, dados in CATALOGO_DE_VENDA.items():
         precos_atuais[item] = dados['preco_padrao']
 
-    # === ABA 1: CAIXA ===
+    # ABA 1: CAIXA
     dropdown_venda = ft.Dropdown(
         label="Selecione o Produto",
         options=[ft.dropdown.Option(k) for k in CATALOGO_DE_VENDA.keys()],
@@ -176,7 +185,6 @@ def main(page: ft.Page):
     def on_produto_change(e):
         item = dropdown_venda.value
         if item:
-            # Pega o preço da NOSSA MEMÓRIA ATUAL (que pode ter mudado)
             preco_na_memoria = precos_atuais[item]
             txt_preco.value = f"{preco_na_memoria:.2f}"
             page.update()
@@ -189,8 +197,6 @@ def main(page: ft.Page):
             preco_digitado = float(txt_preco.value)
             if preco_digitado <= 0: raise ValueError
             
-            # --- ATUALIZA A MEMÓRIA DE PREÇO ---
-            # Se você mudou o preço agora, o sistema "aprende" para a próxima vez
             precos_atuais[item] = preco_digitado
             
             regra = CATALOGO_DE_VENDA[item]["reduz_estoque"]
@@ -215,7 +221,7 @@ def main(page: ft.Page):
         coluna_vendas
     ], expand=True), padding=10)
 
-    # === ABA 2: ESTOQUE ===
+    #ABA 2: ESTOQUE
     coluna_estoque = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True)
 
     def atualizar_estoque_ui():
@@ -244,7 +250,7 @@ def main(page: ft.Page):
         coluna_estoque
     ], expand=True), padding=10)
 
-    # === ABA 3: HISTÓRICO ===
+    # ABA 3: HISTÓRICO
     def on_pdf_click(e):
         arquivo = f"Vendas_{datetime.date.today().strftime('%Y_%m_%d')}.pdf"
         if gerar_pdf_vendas(arquivo): criar_snackbar(page, f"PDF salvo: {arquivo}")
@@ -255,7 +261,7 @@ def main(page: ft.Page):
         ft.FilledButton("Gerar PDF do Dia", icon=ft.Icons.PICTURE_AS_PDF, on_click=on_pdf_click)
     ]), padding=10)
 
-    # === ABA 4: IMPRESSÃO DNP (FUSÃO) ===
+    # ABA 4:IMPRESSÃO DNP
     caminho_foto = ft.Ref[str]()
     img_preview = ft.Image(src="", width=150, height=150, fit=ft.ImageFit.CONTAIN, visible=False)
     txt_imp_status = ft.Text("Selecione uma foto...")
@@ -287,9 +293,8 @@ def main(page: ft.Page):
             txt_imp_status.color = "blue"
             page.update()
             
-            # AUTO IMPRESSÃO
-            os.startfile(arq, "print")
-            criar_snackbar(page, "Enviado para impressora!")
+            status_impr = enviar_para_impressora_sistema(arq)
+            criar_snackbar(page, status_impr)
             
         except Exception as ex:
             txt_imp_status.value = f"Erro: {ex}"
@@ -306,7 +311,6 @@ def main(page: ft.Page):
         ft.ElevatedButton("6 Imãs (Papel 15x21)", icon=ft.Icons.CROP_PORTRAIT, on_click=lambda e: on_imprimir_click(e, "ima")),
     ], alignment="center", horizontal_alignment="center"), padding=10)
 
-    # === MONTAGEM GERAL ===
     tabs = ft.Tabs(selected_index=0, expand=True, tabs=[
         ft.Tab(text="CAIXA", icon=ft.Icons.POINT_OF_SALE, content=aba_caixa),
         ft.Tab(text="ESTOQUE", icon=ft.Icons.INVENTORY, content=aba_estoque),
